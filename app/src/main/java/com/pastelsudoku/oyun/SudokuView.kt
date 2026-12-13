@@ -209,7 +209,7 @@ class SudokuView(
         boardTop = infoBottom + g * 0.15f
         boardLeft = areaLeft + (areaW - boardSize) / 2f
         pad = boardSize * 0.022f
-        boxGap = boardSize * 0.014f
+        boxGap = boardSize * 0.022f
         cell = (boardSize - pad * 2f - boxGap * 2f) / 9f
 
         actTop = boardTop + boardSize + g * 0.9f
@@ -408,6 +408,20 @@ class SudokuView(
                     canvas.drawText(d.toString(), sx, sy + cell * 0.25f * 0.36f, digitPaint)
                 }
             }
+        }
+
+        // 3x3 kutuları ayıran çizgiler
+        strokePaint.color = Palette.mix(Palette.board, Palette.textSoft, if (Palette.dark) 0.5f else 0.6f)
+        strokePaint.strokeWidth = boxGap * 0.5f
+        val start = boardTop + pad + cell * 0.08f
+        val end = boardTop + boardSize - pad - cell * 0.08f
+        val startX = boardLeft + pad + cell * 0.08f
+        val endX = boardLeft + boardSize - pad - cell * 0.08f
+        for (k in 1..2) {
+            val lx = cellX(k * 3) - boxGap / 2f
+            canvas.drawLine(lx, start, lx, end, strokePaint)
+            val ly = cellY(k * 3) - boxGap / 2f
+            canvas.drawLine(startX, ly, endX, ly, strokePaint)
         }
     }
 

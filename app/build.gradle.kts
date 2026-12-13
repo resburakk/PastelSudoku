@@ -11,8 +11,8 @@ android {
         applicationId = "com.pastelsudoku.oyun"
         minSdk = 33          // Android 13 ve üzeri
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
     }
 
     buildTypes {
