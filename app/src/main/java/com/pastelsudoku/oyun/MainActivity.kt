@@ -18,7 +18,7 @@ class MainActivity : Activity() {
     private val prefs: SharedPreferences by lazy { getSharedPreferences("pastel_sudoku", MODE_PRIVATE) }
 
     /** Açık panel varken geri tuşu paneli kapatır. */
-    private val backCallback = OnBackInvokedCallback { view.closePanel() }
+    private val backCallback = OnBackInvokedCallback { view.onBack() }
     private var backRegistered = false
 
     override fun onCreate(savedInstanceState: Bundle?) {

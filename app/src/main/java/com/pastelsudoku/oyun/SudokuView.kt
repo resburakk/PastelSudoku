@@ -52,10 +52,11 @@ class SudokuView(
     private var cell = 0f
     private var actTop = 0f
     private var actH = 0f
-    private val soundRect = RectF()
-    private val themeRect = RectF()
-    private val pauseRect = RectF()
-    private val newRect = RectF()
+    // Üst çubuk düğmeleri: sol 1-2, sağ 1-2 (ekrana göre anlamları değişir)
+    private val left1 = RectF()
+    private val left2 = RectF()
+    private val right1 = RectF()
+    private val right2 = RectF()
     private val actRects = Array(4) { RectF() }
     private val keyRects = Array(9) { RectF() }
 
@@ -72,11 +73,40 @@ class SudokuView(
     }
     private val digitPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
+        typeface = Typeface.create(Typeface.DEFAULT, 400, false)
+    }
+    private val notePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.create(Typeface.DEFAULT, 500, false)
     }
     private val tmp = RectF()
     private val hit = RectF()
     private val path = Path()
+
+    // ---------- Ekranlar ----------
+    private enum class Screen { MENU, GAME, STATS }
+    private var screen = Screen.MENU
+
+    // İstatistik sayfası
+    private var statsTab = Profile.ALL
+    private var statsScroll = 0f
+    private var statsMaxScroll = 0f
+    private var statsContentTop = 0f
+    private var touchStartY = 0f
+    private var touchStartX = 0f
+    private var scrollStart = 0f
+    private var dragging = false
+    private val statsButtons = mutableListOf<Btn>()
+
+    // Onay penceresi
+    private var confirmTitle = ""
+    private var confirmText = ""
+    private var confirmYes = ""
+    private var confirmAction: (() -> Unit)? = null
+
+    // Ekranın açık kalması: son dokunuştan bu yana
+    private var lastTouch = System.currentTimeMillis()
+    private val idleLimitMs = 5 * 60_000L
 
     // ---------- Oyun durumu ----------
     private var selected = -1
@@ -107,7 +137,7 @@ class SudokuView(
     private var bannerAnim: ValueAnimator? = null
 
     // ---------- Paneller ----------
-    private enum class Panel { NONE, NEW_GAME, THEMES, PAUSE, WIN, FAIL }
+    private enum class Panel { NONE, NEW_GAME, THEMES, PAUSE, WIN, FAIL, CONFIRM }
     private var panel = Panel.NONE
     private var panelT = 0f
     private var panelAnim: ValueAnimator? = null
@@ -123,10 +153,8 @@ class SudokuView(
         isHapticFeedbackEnabled = true
         Palette.theme = profile.theme
         sounds?.enabled = profile.soundOn
-        when {
-            !game.hasGame || game.solved -> showPanel(Panel.NEW_GAME, animate = false)
-            game.failed -> showPanel(Panel.FAIL, animate = false)
-        }
+        // Uygulama ana menüden açılır
+        screen = Screen.MENU
     }
 
     // =====================================================================
@@ -147,7 +175,7 @@ class SudokuView(
     }
 
     private val timerActive: Boolean
-        get() = running && game.hasGame && !game.isOver && !generating &&
+        get() = running && screen == Screen.GAME && game.hasGame && !game.isOver && !generating &&
             (panel == Panel.NONE || panel == Panel.THEMES)
 
     private fun tick() {
@@ -159,6 +187,18 @@ class SudokuView(
             game.elapsedMs += dt
             if (game.elapsedMs / 1000 != before) invalidate()
         }
+        // Uzun süre dokunulmazsa oyunu duraklat (ekran kararabilsin)
+        if (timerActive && panel == Panel.NONE && System.currentTimeMillis() - lastTouch > idleLimitMs) {
+            showPanel(Panel.PAUSE)
+        }
+        updateKeepScreenOn()
+    }
+
+    /** Oyun sürerken ekran kararmasın; menüde, duraklatınca ya da oyun bitince normal davransın. */
+    private fun updateKeepScreenOn() {
+        val on = running && screen == Screen.GAME && game.hasGame && !game.isOver &&
+            panel != Panel.PAUSE && System.currentTimeMillis() - lastTouch <= idleLimitMs
+        if (keepScreenOn != on) keepScreenOn = on
     }
 
     // =====================================================================
@@ -188,18 +228,20 @@ class SudokuView(
         val btn = min(barH * 0.8f, areaW * 0.115f)
         val bcy = areaTop + barH * 0.55f
         val gap = btn * 0.3f
-        soundRect.set(areaLeft + margin, bcy - btn / 2f, areaLeft + margin + btn, bcy + btn / 2f)
-        themeRect.set(soundRect.right + gap, soundRect.top, soundRect.right + gap + btn, soundRect.bottom)
+        left1.set(areaLeft + margin, bcy - btn / 2f, areaLeft + margin + btn, bcy + btn / 2f)
+        left2.set(left1.right + gap, left1.top, left1.right + gap + btn, left1.bottom)
         val right = areaLeft + areaW - margin
-        newRect.set(right - btn, bcy - btn / 2f, right, bcy + btn / 2f)
-        pauseRect.set(newRect.left - gap - btn, newRect.top, newRect.left - gap, newRect.bottom)
+        right1.set(right - btn, bcy - btn / 2f, right, bcy + btn / 2f)
+        right2.set(right1.left - gap - btn, right1.top, right1.left - gap, right1.bottom)
 
+        // Tahta neredeyse tam genişlikte, rakamlar büyük
+        val boardMargin = areaW * 0.02f
         val infoH = areaH * 0.06f
-        boardSize = min(areaW - margin * 2f, areaH * 0.52f)
+        boardSize = min(areaW - boardMargin * 2f, areaH * 0.56f)
         actH = min(areaH * 0.1f, areaW * 0.2f)
-        val kgap = areaW * 0.012f
-        val keyW = (areaW - margin * 2f - kgap * 8f) / 9f
-        val keyH = min(keyW * 1.55f, areaH * 0.105f)
+        val kgap = areaW * 0.01f
+        val keyW = (areaW - boardMargin * 2f - kgap * 8f) / 9f
+        val keyH = min(keyW * 1.6f, areaH * 0.11f)
         val used = barH + infoH + boardSize + actH + keyH
         // Kalan boşluğu bölümler arasına paylaştır (ağırlıklar toplamı 3.1)
         val g = max(areaH * 0.004f, (areaH - used) / 3.1f)
@@ -219,7 +261,7 @@ class SudokuView(
         }
         val keyTop = actTop + actH + g * 0.8f
         for (i in 0 until 9) {
-            val l = areaLeft + margin + i * (keyW + kgap)
+            val l = areaLeft + boardMargin + i * (keyW + kgap)
             keyRects[i].set(l, keyTop, l + keyW, keyTop + keyH)
         }
     }
@@ -251,32 +293,58 @@ class SudokuView(
         if (cell <= 0f) computeLayout()
         if (cell <= 0f) return
 
-        drawTopBar(canvas)
-        drawInfo(canvas)
-        drawBoard(canvas)
-        drawActions(canvas)
-        drawKeys(canvas)
-        drawBanner(canvas)
         panelButtons.clear()
-        if (panel != Panel.NONE && panelT > 0f) drawPanel(canvas)
+        when (screen) {
+            Screen.MENU -> drawMenu(canvas)
+            Screen.STATS -> drawStats(canvas)
+            Screen.GAME -> {
+                drawInfo(canvas)
+                drawBoard(canvas)
+                drawActions(canvas)
+                drawKeys(canvas)
+            }
+        }
+        drawTopBar(canvas)
+        drawBanner(canvas)
+        if (panel != Panel.NONE && panelT > 0f) {
+            panelButtons.clear()
+            drawPanel(canvas)
+        }
     }
 
     // ---------------- Üst çubuk ----------------
 
     private fun drawTopBar(canvas: Canvas) {
-        drawRoundButton(canvas, soundRect)
-        drawSoundIcon(canvas, soundRect, profile.soundOn)
-        drawRoundButton(canvas, themeRect)
-        drawThemeIcon(canvas, themeRect)
-        drawRoundButton(canvas, pauseRect)
-        drawPauseIcon(canvas, pauseRect)
-        drawRoundButton(canvas, newRect)
-        drawPlusIcon(canvas, newRect)
+        when (screen) {
+            Screen.MENU -> {
+                drawRoundButton(canvas, left1); drawSoundIcon(canvas, left1, profile.soundOn)
+                drawRoundButton(canvas, left2); drawThemeIcon(canvas, left2)
+                drawRoundButton(canvas, right1); drawStatsIcon(canvas, right1)
+            }
+            Screen.GAME -> {
+                drawRoundButton(canvas, left1); drawHomeIcon(canvas, left1)
+                drawRoundButton(canvas, left2); drawSoundIcon(canvas, left2, profile.soundOn)
+                drawRoundButton(canvas, right2); drawThemeIcon(canvas, right2)
+                drawRoundButton(canvas, right1); drawPauseIcon(canvas, right1)
+            }
+            Screen.STATS -> {
+                // Arka plan şeridi: kayan içerik başlığın altında kalsın
+                paint.color = Palette.background
+                canvas.drawRect(0f, 0f, width.toFloat(), statsContentTop, paint)
+                drawRoundButton(canvas, left1); drawBackIcon(canvas, left1)
+                textPaint.textAlign = Paint.Align.CENTER
+                textPaint.color = Palette.text
+                textPaint.textSize = areaW * 0.06f
+                canvas.drawText("İstatistikler", areaLeft + areaW / 2f, left1.centerY() + textPaint.textSize * 0.36f, textPaint)
+                drawStatsTabs(canvas)
+                return
+            }
+        }
 
         // Yıldız sayacı
         val cx = areaLeft + areaW / 2f
-        val cy = soundRect.centerY()
-        val pillH = soundRect.height() * 0.78f
+        val cy = left1.centerY()
+        val pillH = left1.height() * 0.78f
         textPaint.textSize = pillH * 0.52f
         textPaint.textAlign = Paint.Align.LEFT
         val label = profile.stars.toString()
@@ -296,7 +364,7 @@ class SudokuView(
 
     private fun drawInfo(canvas: Canvas) {
         val cy = (infoTop + infoBottom) / 2f
-        val size = min(areaW * 0.042f, (infoBottom - infoTop) * 0.5f)
+        val size = min(areaW * 0.05f, (infoBottom - infoTop) * 0.56f)
         textPaint.textSize = size
         val base = cy + size * 0.36f
 
@@ -380,8 +448,8 @@ class SudokuView(
             canvas.drawRoundRect(tmp, cell * 0.18f, cell * 0.18f, paint)
 
             if (v != 0) {
-                var size = cell * 0.6f
-                if (i == popCell && popT < 1f) size *= 1f + 0.28f * sin(PI * popT).toFloat()
+                var size = cell * 0.76f
+                if (i == popCell && popT < 1f) size *= 1f + 0.22f * sin(PI * popT).toFloat()
                 digitPaint.textSize = size
                 digitPaint.color = when {
                     i == sel -> Palette.darker(Palette.selectFill, 0.68f)
@@ -389,11 +457,11 @@ class SudokuView(
                     game.isGiven(i) -> Palette.text
                     else -> Palette.userDigit
                 }
-                canvas.drawText(v.toString(), x + cell / 2f, y + cell / 2f + cell * 0.6f * 0.36f, digitPaint)
+                canvas.drawText(v.toString(), x + cell / 2f, y + cell / 2f + cell * 0.76f * 0.36f, digitPaint)
             } else if (!hide && game.notes[i] != 0) {
                 val n = game.notes[i]
                 val sub = cell / 3f
-                digitPaint.textSize = cell * 0.25f
+                notePaint.textSize = cell * 0.3f
                 for (d in 1..9) {
                     if (n and (1 shl d) == 0) continue
                     val sx = x + ((d - 1) % 3) * sub + sub / 2f
@@ -401,11 +469,11 @@ class SudokuView(
                     if (d == selDigit) {
                         paint.color = Palette.sameFill
                         canvas.drawCircle(sx, sy, sub * 0.42f, paint)
-                        digitPaint.color = Palette.text
+                        notePaint.color = Palette.text
                     } else {
-                        digitPaint.color = if (i == sel) Palette.darker(Palette.selectFill, 0.55f) else Palette.textSoft
+                        notePaint.color = if (i == sel) Palette.darker(Palette.selectFill, 0.55f) else Palette.textSoft
                     }
-                    canvas.drawText(d.toString(), sx, sy + cell * 0.25f * 0.36f, digitPaint)
+                    canvas.drawText(d.toString(), sx, sy + cell * 0.3f * 0.36f, notePaint)
                 }
             }
         }
@@ -467,9 +535,9 @@ class SudokuView(
                 textPaint.color = Palette.background
                 canvas.drawText(text, bx, by + textPaint.textSize * 0.36f, textPaint)
             }
-            textPaint.textSize = min(r * 0.46f, areaW * 0.034f)
+            textPaint.textSize = min(r * 0.55f, areaW * 0.042f)
             textPaint.color = if (enabled) Palette.text else Palette.textSoft
-            canvas.drawText(labels[k], cx, cy + r + textPaint.textSize * 1.3f, textPaint)
+            canvas.drawText(labels[k], cx, cy + r + textPaint.textSize * 1.25f, textPaint)
         }
     }
 
@@ -491,13 +559,13 @@ class SudokuView(
                 drawCheck(canvas, rct.centerX(), rct.centerY(), rct.width() * 0.28f, Palette.textSoft)
                 continue
             }
-            val size = if (notesMode) rct.width() * 0.52f else rct.width() * 0.7f
+            val size = min(rct.width() * (if (notesMode) 0.78f else 1.0f), rct.height() * (if (notesMode) 0.5f else 0.64f))
             digitPaint.textSize = size
             digitPaint.color = if (notesMode) Palette.accent else Palette.userDigit
-            canvas.drawText(d.toString(), rct.centerX(), rct.top + rct.height() * 0.48f + size * 0.36f, digitPaint)
-            textPaint.textSize = rct.width() * 0.25f
+            canvas.drawText(d.toString(), rct.centerX(), rct.top + rct.height() * 0.42f + size * 0.36f, digitPaint)
+            textPaint.textSize = rct.width() * 0.26f
             textPaint.color = Palette.textSoft
-            canvas.drawText(left.toString(), rct.centerX(), rct.bottom - rct.height() * 0.1f, textPaint)
+            canvas.drawText(left.toString(), rct.centerX(), rct.bottom - rct.height() * 0.08f, textPaint)
         }
     }
 
@@ -759,6 +827,7 @@ class SudokuView(
             Panel.PAUSE -> drawPausePanel(canvas)
             Panel.WIN -> drawWinPanel(canvas)
             Panel.FAIL -> drawFailPanel(canvas)
+            Panel.CONFIRM -> drawConfirmPanel(canvas)
             Panel.NONE -> {}
         }
         canvas.restoreToCount(save)
@@ -779,8 +848,9 @@ class SudokuView(
         val titleH = cw * 0.12f
         val rowH = cw * 0.18f
         val gap = cw * 0.03f
-        val canCancel = game.hasGame && !game.isOver
-        val noteH = if (canCancel) cw * 0.07f else 0f
+        val canCancel = panelClosable
+        val inProgress = game.hasGame && !game.isOver
+        val noteH = if (inProgress) cw * 0.07f else 0f
         val btnH = cw * 0.12f
         val ch = pdg + titleH + noteH + (rowH + gap) * 4 + (if (canCancel) btnH + gap else 0f) + pdg * 0.6f
         val cx = areaLeft + areaW / 2f
@@ -791,10 +861,10 @@ class SudokuView(
         drawTitle(canvas, "Yeni Oyun", cx, top + pdg + titleH * 0.62f, cw * 0.075f)
 
         var y = top + pdg + titleH
-        if (canCancel) {
-            textPaint.textSize = cw * 0.036f
+        if (inProgress) {
+            textPaint.textSize = cw * 0.04f
             textPaint.color = Palette.textSoft
-            canvas.drawText("Devam eden oyun silinecek", cx, y + noteH * 0.35f, textPaint)
+            canvas.drawText("Devam eden oyun bırakılmış sayılır", cx, y + noteH * 0.35f, textPaint)
             y += noteH
         }
         val colors = intArrayOf(3, 4, 1, 0)
@@ -810,10 +880,10 @@ class SudokuView(
             canvas.drawRoundRect(tmp, mr * 0.45f, mr * 0.45f, paint)
             textPaint.textAlign = Paint.Align.LEFT
             textPaint.color = Palette.text
-            textPaint.textSize = cw * 0.05f
+            textPaint.textSize = cw * 0.056f
             val tx = mx + mr + rowH * 0.2f
             canvas.drawText(d.label, tx, r.top + rowH * 0.45f, textPaint)
-            textPaint.textSize = cw * 0.032f
+            textPaint.textSize = cw * 0.037f
             textPaint.color = Palette.textSoft
             val best = profile.best(d)
             val stat = "Çözülen ${profile.solved(d)}" + if (best > 0) "  ·  En iyi ${formatTime(best)}" else ""
@@ -839,22 +909,25 @@ class SudokuView(
 
     private fun drawPausePanel(canvas: Canvas) {
         val cw = areaW * 0.78f
-        val ch = cw * 0.62f
+        val ch = cw * 0.8f
         val cx = areaLeft + areaW / 2f
         val top = cardTop(ch)
         val left = cx - cw / 2f
         panelCard.set(left, top, left + cw, top + ch)
         drawCard(canvas, left, top, left + cw, top + ch, cw * 0.07f)
-        drawTitle(canvas, "Duraklatıldı", cx, top + ch * 0.22f, cw * 0.085f)
-        textPaint.textSize = cw * 0.045f
+        drawTitle(canvas, "Duraklatıldı", cx, top + ch * 0.18f, cw * 0.09f)
+        textPaint.textSize = fitText("${game.difficulty.label}  ·  ${formatTime(game.elapsedMs)}  ·  Hata ${game.mistakes}/${SudokuGame.MAX_MISTAKES}", cw * 0.9f, cw * 0.05f)
         textPaint.color = Palette.textSoft
-        canvas.drawText("${game.difficulty.label}  ·  ${formatTime(game.elapsedMs)}  ·  Hata ${game.mistakes}/${SudokuGame.MAX_MISTAKES}", cx, top + ch * 0.42f, textPaint)
-        val bh = ch * 0.2f
-        val br = RectF().apply { set(cx - cw * 0.3f, top + ch * 0.6f, cx + cw * 0.3f, top + ch * 0.6f + bh) }
-        pillButton(canvas, br, "Devam Et", cw * 0.055f, true) {
+        canvas.drawText("${game.difficulty.label}  ·  ${formatTime(game.elapsedMs)}  ·  Hata ${game.mistakes}/${SudokuGame.MAX_MISTAKES}", cx, top + ch * 0.33f, textPaint)
+        val bh = cw * 0.15f
+        val br = RectF().apply { set(cx - cw * 0.32f, top + ch * 0.45f, cx + cw * 0.32f, top + ch * 0.45f + bh) }
+        pillButton(canvas, br, "Devam Et", cw * 0.058f, true) {
             sounds?.play(Sounds.Fx.TAP)
+            lastTouch = System.currentTimeMillis()
             closePanel()
         }
+        val br2 = RectF().apply { set(cx - cw * 0.32f, br.bottom + cw * 0.05f, cx + cw * 0.32f, br.bottom + cw * 0.05f + bh) }
+        pillButton(canvas, br2, "Ana Menü", cw * 0.058f, false) { goMenu() }
     }
 
     private fun drawWinPanel(canvas: Canvas) {
@@ -902,8 +975,13 @@ class SudokuView(
             }
         }
         val bh = ch * 0.12f
-        val br = RectF().apply { set(cx - cw * 0.32f, top + ch * 0.83f, cx + cw * 0.32f, top + ch * 0.83f + bh) }
-        pillButton(canvas, br, "Yeni Oyun", cw * 0.055f, true) {
+        val gapB = cw * 0.04f
+        val half = (cw * 0.84f - gapB) / 2f
+        val bl = cx - cw * 0.42f
+        pillButton(canvas, RectF().apply { set(bl, top + ch * 0.83f, bl + half, top + ch * 0.83f + bh) }, "Ana Menü", cw * 0.05f, false) {
+            goMenu()
+        }
+        pillButton(canvas, RectF().apply { set(bl + half + gapB, top + ch * 0.83f, bl + half * 2 + gapB, top + ch * 0.83f + bh) }, "Yeni Oyun", cw * 0.05f, true) {
             sounds?.play(Sounds.Fx.TAP)
             showPanel(Panel.NEW_GAME)
         }
@@ -912,7 +990,7 @@ class SudokuView(
     private fun drawFailPanel(canvas: Canvas) {
         val cw = areaW * 0.82f
         val canSecond = !game.secondChanceUsed
-        val ch = cw * (if (canSecond) 0.98f else 0.8f)
+        val ch = cw * (if (canSecond) 1.12f else 0.94f)
         val cx = areaLeft + areaW / 2f
         val top = cardTop(ch)
         val left = cx - cw / 2f
@@ -931,7 +1009,9 @@ class SudokuView(
             pillButton(canvas, RectF().apply { set(cx - bw, y, cx + bw, y + bh) }, "İkinci Şans", cw * 0.052f, true) {
                 if (game.useSecondChance()) {
                     sounds?.play(Sounds.Fx.HINT)
-                    closePanel()
+                    lastTouch = System.currentTimeMillis()
+                    lastTick = System.nanoTime()
+                    closePanelForce()
                 }
             }
             textPaint.textSize = cw * 0.033f
@@ -941,14 +1021,23 @@ class SudokuView(
         }
         pillButton(canvas, RectF().apply { set(cx - bw, y, cx + bw, y + bh) }, "Baştan Başla", cw * 0.052f, !canSecond) {
             sounds?.play(Sounds.Fx.TAP)
+            recordLossIfNeeded()
             game.restart()
-            selected = -1
-            closePanel()
+            profile.onGameStarted(game.difficulty)
+            selected = 40
+            notesMode = false
+            lastTouch = System.currentTimeMillis()
+            lastTick = System.nanoTime()
+            closePanelForce()
         }
         y += bh + cw * 0.05f
         pillButton(canvas, RectF().apply { set(cx - bw, y, cx + bw, y + bh) }, "Yeni Oyun", cw * 0.052f, false) {
             sounds?.play(Sounds.Fx.TAP)
             showPanel(Panel.NEW_GAME)
+        }
+        y += bh + cw * 0.05f
+        pillButton(canvas, RectF().apply { set(cx - bw, y, cx + bw, y + bh) }, "Ana Menü", cw * 0.052f, false) {
+            goMenu()
         }
     }
 
@@ -1113,8 +1202,8 @@ class SudokuView(
 
     private val panelClosable: Boolean
         get() = when (panel) {
-            Panel.THEMES, Panel.PAUSE -> true
-            Panel.NEW_GAME -> game.hasGame && !game.isOver
+            Panel.THEMES, Panel.PAUSE, Panel.CONFIRM -> true
+            Panel.NEW_GAME -> screen != Screen.GAME || (game.hasGame && !game.isOver)
             else -> false
         }
 
@@ -1128,21 +1217,29 @@ class SudokuView(
         } else {
             panelT = 1f
         }
-        onBackStateChanged?.invoke(panelClosable)
+        onBackStateChanged?.invoke(true)
+        updateKeepScreenOn()
         invalidate()
     }
 
     /** Geri tuşu / dışarı dokunma: kapatılabilir paneli kapatır. */
     fun closePanel(): Boolean {
         if (panel == Panel.NONE || !panelClosable) return false
+        closePanelForce()
+        return true
+    }
+
+    /** Paneli her durumda kapatır (İkinci Şans, Baştan Başla gibi düğmeler için). */
+    private fun closePanelForce() {
+        if (panel == Panel.NONE) return
         panelAnim?.cancel()
         val from = panelT
         panelAnim = animateValue(180, onEnd = { if (panelT <= 0f) panel = Panel.NONE }) {
             panelT = from * (1f - it)
         }
         lastTick = System.nanoTime()
-        onBackStateChanged?.invoke(false)
-        return true
+        onBackStateChanged?.invoke(screen != Screen.MENU)
+        updateKeepScreenOn()
     }
 
     private fun onThemeTile(t: Theme) {
@@ -1173,6 +1270,11 @@ class SudokuView(
         animateValue(2600, LinearInterpolator()) { panelMsgT = it }
     }
 
+    /** Bitmemiş ya da kaybedilmiş bir oyun bırakılıyorsa istatistiğe kayıp olarak yazar. */
+    private fun recordLossIfNeeded() {
+        if (game.hasGame && !game.solved) profile.onGameLost(game.difficulty, game.elapsedMs)
+    }
+
     private fun startNewGame(d: Difficulty) {
         if (generating) return
         sounds?.play(Sounds.Fx.TAP)
@@ -1180,7 +1282,11 @@ class SudokuView(
         Thread {
             val p = Sudoku.generate(d)
             post {
+                recordLossIfNeeded()
                 game.start(p, d)
+                profile.onGameStarted(d)
+                screen = Screen.GAME
+                lastTouch = System.currentTimeMillis()
                 generating = false
                 selected = 40
                 notesMode = false
@@ -1204,9 +1310,13 @@ class SudokuView(
     // =====================================================================
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
+        lastTouch = System.currentTimeMillis()
         val x = event.x
         val y = event.y
+
+        // İstatistik sayfası: kaydırma ve dokunma (dokunma parmak kalkınca)
+        if (screen == Screen.STATS && panel == Panel.NONE) return statsTouch(event)
+        if (event.actionMasked != MotionEvent.ACTION_DOWN) return true
 
         if (panel != Panel.NONE) {
             if (panelT < 0.6f) return true
@@ -1224,31 +1334,35 @@ class SudokuView(
             return true
         }
 
-        when {
-            hits(soundRect, x, y) -> {
-                performClick()
-                profile.soundOn = !profile.soundOn
-                sounds?.enabled = profile.soundOn
-                profile.save()
-                sounds?.play(Sounds.Fx.TAP)
-                invalidate()
-                return true
-            }
-            hits(themeRect, x, y) -> {
-                performClick(); sounds?.play(Sounds.Fx.TAP); showPanel(Panel.THEMES); return true
-            }
-            hits(pauseRect, x, y) -> {
-                performClick()
-                if (game.hasGame && !game.isOver) {
-                    tick()
-                    sounds?.play(Sounds.Fx.TAP)
-                    showPanel(Panel.PAUSE)
+        when (screen) {
+            Screen.MENU -> {
+                when {
+                    hits(left1, x, y) -> { performClick(); toggleSound(); return true }
+                    hits(left2, x, y) -> { performClick(); sounds?.play(Sounds.Fx.TAP); showPanel(Panel.THEMES); return true }
+                    hits(right1, x, y) -> { performClick(); openStats(); return true }
+                }
+                for (b in panelButtons.reversed()) {
+                    if (b.rect.contains(x, y)) { performClick(); b.action(); return true }
                 }
                 return true
             }
-            hits(newRect, x, y) -> {
-                performClick(); sounds?.play(Sounds.Fx.TAP); tick(); showPanel(Panel.NEW_GAME); return true
+            Screen.GAME -> {
+                when {
+                    hits(left1, x, y) -> { performClick(); goMenu(); return true }
+                    hits(left2, x, y) -> { performClick(); toggleSound(); return true }
+                    hits(right2, x, y) -> { performClick(); sounds?.play(Sounds.Fx.TAP); showPanel(Panel.THEMES); return true }
+                    hits(right1, x, y) -> {
+                        performClick()
+                        if (game.hasGame && !game.isOver) {
+                            tick()
+                            sounds?.play(Sounds.Fx.TAP)
+                            showPanel(Panel.PAUSE)
+                        }
+                        return true
+                    }
+                }
             }
+            Screen.STATS -> return true
         }
         if (!game.hasGame || game.isOver) return true
 
@@ -1420,6 +1534,482 @@ class SudokuView(
         bannerT = 0f
         bannerAnim?.cancel()
         bannerAnim = animateValue(1800, LinearInterpolator()) { bannerT = it }
+    }
+
+    // =====================================================================
+    // Ana menü
+    // =====================================================================
+
+    private fun toggleSound() {
+        profile.soundOn = !profile.soundOn
+        sounds?.enabled = profile.soundOn
+        profile.save()
+        sounds?.play(Sounds.Fx.TAP)
+        invalidate()
+    }
+
+    /** Oyundan ana menüye döner (oyun kaydedilir, süre durur). */
+    private fun goMenu() {
+        tick()
+        sounds?.play(Sounds.Fx.TAP)
+        panelAnim?.cancel()
+        panel = Panel.NONE
+        panelT = 0f
+        screen = Screen.MENU
+        onBackStateChanged?.invoke(false)
+        updateKeepScreenOn()
+        invalidate()
+    }
+
+    private fun continueGame() {
+        sounds?.play(Sounds.Fx.TAP)
+        screen = Screen.GAME
+        lastTouch = System.currentTimeMillis()
+        lastTick = System.nanoTime()
+        onBackStateChanged?.invoke(true)
+        if (game.failed) showPanel(Panel.FAIL)
+        updateKeepScreenOn()
+        invalidate()
+    }
+
+    private fun openStats() {
+        sounds?.play(Sounds.Fx.TAP)
+        tick()
+        screen = Screen.STATS
+        statsScroll = 0f
+        panel = Panel.NONE
+        panelT = 0f
+        onBackStateChanged?.invoke(true)
+        updateKeepScreenOn()
+        invalidate()
+    }
+
+    /** Geri tuşu: paneli kapatır, oyundan ya da istatistikten menüye döner. Bir şey yaptıysa true. */
+    fun onBack(): Boolean {
+        if (panel != Panel.NONE) {
+            if (closePanel()) return true
+            if (screen == Screen.GAME) { goMenu(); return true }
+            return false
+        }
+        if (screen != Screen.MENU) { goMenu(); return true }
+        return false
+    }
+
+    private fun menuButton(canvas: Canvas, y: Float, w: Float, h: Float, title: String, sub: String, primary: Boolean, action: () -> Unit) {
+        val cx = areaLeft + areaW / 2f
+        val r = RectF().apply { set(cx - w / 2f, y, cx + w / 2f, y + h) }
+        val base = if (primary) Palette.button else Palette.card
+        paint.color = if (primary) Palette.darker(base, 0.12f) else Palette.shadow
+        tmp.set(r.left, r.top + h * 0.07f, r.right, r.bottom + h * 0.07f)
+        canvas.drawRoundRect(tmp, h * 0.3f, h * 0.3f, paint)
+        paint.color = base
+        canvas.drawRoundRect(r, h * 0.3f, h * 0.3f, paint)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.color = if (primary) Palette.darker(Palette.button, 0.68f) else Palette.text
+        textPaint.textSize = h * 0.33f
+        canvas.drawText(title, cx, r.top + h * 0.48f, textPaint)
+        textPaint.color = if (primary) Palette.darker(Palette.button, 0.5f) else Palette.textSoft
+        textPaint.textSize = fitText(sub, w * 0.9f, h * 0.21f)
+        canvas.drawText(sub, cx, r.top + h * 0.79f, textPaint)
+        panelButtons.add(Btn(r, action))
+    }
+
+    private fun drawMenu(canvas: Canvas) {
+        val cx = areaLeft + areaW / 2f
+        val inProgress = game.hasGame && !game.solved
+        val n = if (inProgress) 4 else 3
+        val bh = min(areaH * 0.085f, areaW * 0.18f)
+        val gap = bh * 0.3f
+        val art = min(areaW * 0.4f, areaH * 0.2f)
+        val blockH = art + areaW * 0.2f + areaW * 0.12f + n * (bh + gap)
+        var y = topBarBottom + max(areaH * 0.03f, (areaTop + areaH - topBarBottom - blockH) * 0.42f)
+
+        // Süs: renkli 3x3 kutular
+        val s = art / 3f
+        val ax = cx - art / 2f
+        val sample = intArrayOf(5, 0, 3, 0, 7, 0, 0, 8, 0)
+        for (k in 0 until 9) {
+            val x = ax + (k % 3) * s
+            val yy = y + (k / 3) * s
+            paint.color = if (k % 2 == 0) Palette.mix(Palette.emptyCell, Palette.block(k % 7), 0.6f) else Palette.emptyCell
+            tmp.set(x + s * 0.06f, yy + s * 0.06f, x + s * 0.94f, yy + s * 0.94f)
+            canvas.drawRoundRect(tmp, s * 0.22f, s * 0.22f, paint)
+            if (sample[k] != 0) {
+                digitPaint.textSize = s * 0.6f
+                digitPaint.color = Palette.text
+                canvas.drawText(sample[k].toString(), x + s / 2f, yy + s / 2f + s * 0.6f * 0.36f, digitPaint)
+            }
+        }
+        y += art + areaW * 0.13f
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.color = Palette.text
+        textPaint.textSize = areaW * 0.095f
+        canvas.drawText("Pastel Sudoku", cx, y, textPaint)
+        y += areaW * 0.075f
+        val streak = profile.dayStreakNow()
+        val sub = "Gün serisi: $streak  ·  Bugün çözülen: ${profile.solvedToday()}"
+        textPaint.color = Palette.textSoft
+        textPaint.textSize = fitText(sub, areaW * 0.9f, areaW * 0.045f)
+        canvas.drawText(sub, cx, y, textPaint)
+        y += areaW * 0.07f
+
+        val bw = areaW * 0.8f
+        if (inProgress) {
+            val info = if (game.failed) "${game.difficulty.label} · hata hakkı bitti"
+            else "${game.difficulty.label} · ${formatTime(game.elapsedMs)} · Hata ${game.mistakes}/${SudokuGame.MAX_MISTAKES}"
+            menuButton(canvas, y, bw, bh, "Devam Et", info, true) { continueGame() }
+            y += bh + gap
+        }
+        menuButton(canvas, y, bw, bh, "Yeni Oyun", "Kolay · Orta · Zor · Uzman", !inProgress) {
+            sounds?.play(Sounds.Fx.TAP)
+            showPanel(Panel.NEW_GAME)
+        }
+        y += bh + gap
+        menuButton(canvas, y, bw, bh, "İstatistikler", "Galibiyetler, süreler ve seriler", false) { openStats() }
+        y += bh + gap
+        menuButton(canvas, y, bw, bh, "Temalar", "${Themes.all.size} renk teması", false) {
+            sounds?.play(Sounds.Fx.TAP)
+            showPanel(Panel.THEMES)
+        }
+    }
+
+    // =====================================================================
+    // İstatistikler
+    // =====================================================================
+
+    private val tabNames: List<String> get() = listOf("Tümü") + Difficulty.values().map { it.label }
+
+    private fun drawStatsTabs(canvas: Canvas) {
+        val names = tabNames
+        val top = topBarBottom + areaH * 0.01f
+        val h = areaH * 0.06f
+        val w = (areaW - margin * 2f) / names.size
+        for ((i, nm) in names.withIndex()) {
+            val idx = if (i == 0) Profile.ALL else i - 1
+            val l = areaLeft + margin + i * w
+            val r = RectF().apply { set(l, top, l + w, top + h) }
+            val sel = idx == statsTab
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = fitText(nm, w * 0.9f, areaW * 0.046f)
+            textPaint.color = if (sel) Palette.text else Palette.textSoft
+            canvas.drawText(nm, r.centerX(), r.centerY() + textPaint.textSize * 0.36f, textPaint)
+            if (sel) {
+                paint.color = Palette.accent
+                val uw = min(w * 0.7f, textPaint.measureText(nm) + w * 0.1f)
+                tmp.set(r.centerX() - uw / 2f, r.bottom - h * 0.1f, r.centerX() + uw / 2f, r.bottom)
+                canvas.drawRoundRect(tmp, h * 0.05f, h * 0.05f, paint)
+            }
+            statsButtons.add(Btn(r) {
+                if (statsTab != idx) {
+                    statsTab = idx
+                    statsScroll = 0f
+                    sounds?.play(Sounds.Fx.TAP)
+                    invalidate()
+                }
+            })
+        }
+        paint.color = Palette.emptyCell
+        canvas.drawRect(areaLeft, top + h + 1f, areaLeft + areaW, top + h + areaH * 0.002f + 1f, paint)
+        statsContentTop = top + h + areaH * 0.004f
+    }
+
+    private fun drawSectionIcon(canvas: Canvas, cx: Float, cy: Float, r: Float, kind: Int, color: Int) {
+        paint.color = Palette.mix(Palette.card, color, 0.35f)
+        canvas.drawCircle(cx, cy, r, paint)
+        val ic = Palette.darker(color, if (Palette.dark) 0f else 0.35f)
+        paint.color = ic
+        strokePaint.color = ic
+        strokePaint.strokeWidth = r * 0.14f
+        when (kind) {
+            0 -> { // oyunlar: 2x2 kare
+                val s = r * 0.3f
+                val g = r * 0.08f
+                for (k in 0 until 4) {
+                    val x = cx - s - g / 2f + (k % 2) * (s + g)
+                    val y = cy - s - g / 2f + (k / 2) * (s + g)
+                    tmp.set(x, y, x + s, y + s)
+                    canvas.drawRoundRect(tmp, s * 0.25f, s * 0.25f, paint)
+                }
+            }
+            1 -> { // süre: saat
+                canvas.drawCircle(cx, cy, r * 0.5f, strokePaint)
+                canvas.drawLine(cx, cy, cx, cy - r * 0.32f, strokePaint)
+                canvas.drawLine(cx, cy, cx + r * 0.24f, cy + r * 0.1f, strokePaint)
+            }
+            2 -> drawStar(canvas, cx, cy, r * 0.55f, ic) // seriler
+            3 -> { // günlük: takvim
+                tmp.set(cx - r * 0.45f, cy - r * 0.38f, cx + r * 0.45f, cy + r * 0.45f)
+                canvas.drawRoundRect(tmp, r * 0.12f, r * 0.12f, strokePaint)
+                canvas.drawLine(cx - r * 0.45f, cy - r * 0.1f, cx + r * 0.45f, cy - r * 0.1f, strokePaint)
+                canvas.drawLine(cx - r * 0.2f, cy - r * 0.55f, cx - r * 0.2f, cy - r * 0.3f, strokePaint)
+                canvas.drawLine(cx + r * 0.2f, cy - r * 0.55f, cx + r * 0.2f, cy - r * 0.3f, strokePaint)
+            }
+            else -> { // grafik
+                val bw = r * 0.2f
+                val hs = floatArrayOf(0.35f, 0.7f, 0.5f)
+                for (k in 0 until 3) {
+                    val x = cx - r * 0.45f + k * (bw + r * 0.12f)
+                    tmp.set(x, cy + r * 0.42f - r * hs[k] * 1.2f, x + bw, cy + r * 0.42f)
+                    canvas.drawRoundRect(tmp, bw * 0.3f, bw * 0.3f, paint)
+                }
+            }
+        }
+    }
+
+    private fun drawStats(canvas: Canvas) {
+        statsButtons.clear()
+        val contentTop = if (statsContentTop > 0f) statsContentTop else topBarBottom + areaH * 0.075f
+        val st = if (statsTab == Profile.ALL) profile.allStats() else profile.stats(Difficulty.values()[statsTab])
+        val all = statsTab == Profile.ALL
+        val left = areaLeft + margin
+        val right = areaLeft + areaW - margin
+        val rowH = areaW * 0.14f
+        val labelSize = areaW * 0.044f
+        val valueSize = areaW * 0.052f
+        var y = contentTop + areaW * 0.05f - statsScroll
+
+        fun section(title: String, kind: Int, color: Int, rows: List<Pair<String, String>>) {
+            val r = areaW * 0.055f
+            drawSectionIcon(canvas, left + r, y + r, r, kind, color)
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.color = Palette.text
+            textPaint.textSize = areaW * 0.056f
+            canvas.drawText(title, left + r * 2.6f, y + r + textPaint.textSize * 0.36f, textPaint)
+            y += r * 2f + areaW * 0.03f
+            val ch = rows.size * rowH
+            paint.color = Palette.shadow
+            tmp.set(left, y + areaW * 0.008f, right, y + ch + areaW * 0.008f)
+            canvas.drawRoundRect(tmp, areaW * 0.045f, areaW * 0.045f, paint)
+            paint.color = Palette.card
+            tmp.set(left, y, right, y + ch)
+            canvas.drawRoundRect(tmp, areaW * 0.045f, areaW * 0.045f, paint)
+            for ((i, row) in rows.withIndex()) {
+                val ry = y + i * rowH
+                if (i > 0) {
+                    paint.color = Palette.emptyCell
+                    canvas.drawRect(left + areaW * 0.05f, ry, right - areaW * 0.05f, ry + areaW * 0.0025f, paint)
+                }
+                // Önce değerin genişliği: etiket kalan alana sığdırılır, üst üste binmez
+                textPaint.textSize = valueSize
+                val vw = textPaint.measureText(row.second)
+                textPaint.textAlign = Paint.Align.RIGHT
+                textPaint.color = Palette.text
+                canvas.drawText(row.second, right - areaW * 0.05f, ry + rowH / 2f + valueSize * 0.36f, textPaint)
+                textPaint.textAlign = Paint.Align.LEFT
+                textPaint.color = Palette.textSoft
+                textPaint.textSize = fitText(row.first, (right - left) - areaW * 0.14f - vw, labelSize)
+                canvas.drawText(row.first, left + areaW * 0.05f, ry + rowH / 2f + textPaint.textSize * 0.36f, textPaint)
+            }
+            y += ch + areaW * 0.07f
+        }
+
+        val rate = st.winRate
+        section("Oyunlar", 0, Palette.block(5), listOf(
+            "Başlanan oyunlar" to st.started.toString(),
+            "Kazanılan oyunlar" to st.won.toString(),
+            "Kazanma oranı" to (if (rate < 0) "—" else "%$rate"),
+            "Hatasız galibiyetler" to st.perfect.toString(),
+            "İpucusuz galibiyetler" to st.noHint.toString()
+        ))
+        section("Süre", 1, Palette.block(3), listOf(
+            "En iyi süre" to (if (all || st.bestMs == 0L) "—" else formatTime(st.bestMs)),
+            "Ortalama süre" to (if (st.avgMs == 0L) "—" else formatTime(st.avgMs)),
+            "Toplam süre" to formatLong(st.playMs)
+        ))
+        section("Seriler", 2, Palette.block(1), listOf(
+            "Şu anki galibiyet serisi" to st.streak.toString(),
+            "En iyi galibiyet serisi" to st.bestStreak.toString()
+        ))
+        section("Günlük", 3, Palette.block(0), listOf(
+            "Art arda oynanan gün" to "${profile.dayStreakNow()} gün",
+            "En uzun gün serisi" to "${profile.bestDayStreak} gün",
+            "Bugün çözülen" to profile.solvedToday().toString()
+        ))
+
+        // Son 7 gün grafiği
+        run {
+            val r = areaW * 0.055f
+            drawSectionIcon(canvas, left + r, y + r, r, 4, Palette.block(4))
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.color = Palette.text
+            textPaint.textSize = areaW * 0.056f
+            canvas.drawText("Son 7 gün", left + r * 2.6f, y + r + textPaint.textSize * 0.36f, textPaint)
+            y += r * 2f + areaW * 0.03f
+            val ch = areaW * 0.55f
+            paint.color = Palette.shadow
+            tmp.set(left, y + areaW * 0.008f, right, y + ch + areaW * 0.008f)
+            canvas.drawRoundRect(tmp, areaW * 0.045f, areaW * 0.045f, paint)
+            paint.color = Palette.card
+            tmp.set(left, y, right, y + ch)
+            canvas.drawRoundRect(tmp, areaW * 0.045f, areaW * 0.045f, paint)
+            val week = profile.lastWeek()
+            val maxV = max(1, week.maxOf { it.second })
+            val pad = areaW * 0.05f
+            val chartTop = y + pad + areaW * 0.06f
+            val chartBottom = y + ch - pad - areaW * 0.06f
+            val slot = (right - left - pad * 2f) / 7f
+            val dayNames = arrayOf("Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz")
+            for ((i, e) in week.withIndex()) {
+                val bx = left + pad + i * slot + slot * 0.22f
+                val bwid = slot * 0.56f
+                val hgt = (chartBottom - chartTop) * e.second / maxV
+                val isToday = i == 6
+                paint.color = if (e.second == 0) Palette.emptyCell else if (isToday) Palette.accent else Palette.block(4)
+                val barTop = if (e.second == 0) chartBottom - areaW * 0.012f else chartBottom - max(hgt, areaW * 0.02f)
+                tmp.set(bx, barTop, bx + bwid, chartBottom)
+                canvas.drawRoundRect(tmp, bwid * 0.25f, bwid * 0.25f, paint)
+                textPaint.textAlign = Paint.Align.CENTER
+                if (e.second > 0) {
+                    textPaint.color = Palette.text
+                    textPaint.textSize = areaW * 0.038f
+                    canvas.drawText(e.second.toString(), bx + bwid / 2f, barTop - areaW * 0.015f, textPaint)
+                }
+                textPaint.color = if (isToday) Palette.accent else Palette.textSoft
+                textPaint.textSize = areaW * 0.034f
+                val dn = dayNames[Profile.dateOf(e.first).dayOfWeek.value - 1]
+                canvas.drawText(if (isToday) "Bugün" else dn, bx + bwid / 2f, y + ch - pad * 0.7f, textPaint)
+            }
+            y += ch + areaW * 0.07f
+        }
+
+        // Sıfırla
+        val bh = areaW * 0.13f
+        val br = RectF().apply { set(areaLeft + areaW * 0.2f, y, areaLeft + areaW * 0.8f, y + bh) }
+        pillButton(canvas, br, "İstatistikleri Sıfırla", areaW * 0.042f, false) {}
+        panelButtons.removeAt(panelButtons.size - 1)
+        statsButtons.add(Btn(br) {
+            confirm("İstatistikleri Sıfırla", "Tüm istatistikler silinecek. Yıldızların ve temaların kalır.", "Sıfırla") {
+                profile.resetStats()
+                sounds?.play(Sounds.Fx.ERASE)
+                invalidate()
+            }
+        })
+        y += bh + areaW * 0.08f
+
+        val total = y + statsScroll - contentTop
+        statsMaxScroll = max(0f, total - (areaTop + areaH - contentTop))
+        if (statsScroll > statsMaxScroll) statsScroll = statsMaxScroll
+    }
+
+    private fun statsTouch(event: MotionEvent): Boolean {
+        val x = event.x
+        val y = event.y
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                touchStartX = x
+                touchStartY = y
+                scrollStart = statsScroll
+                dragging = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dy = y - touchStartY
+                if (!dragging && abs(dy) > areaW * 0.02f) dragging = true
+                if (dragging && y > statsContentTop - areaH * 0.2f) {
+                    statsScroll = (scrollStart - dy).coerceIn(0f, statsMaxScroll)
+                    invalidate()
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!dragging) {
+                    if (hits(left1, x, y)) { performClick(); goMenu(); return true }
+                    for (b in statsButtons.reversed()) {
+                        val inContent = b.rect.top >= statsContentTop - 1f || y < statsContentTop
+                        if (b.rect.contains(x, y) && inContent && (y >= statsContentTop || b.rect.bottom <= statsContentTop)) {
+                            performClick()
+                            b.action()
+                            return true
+                        }
+                    }
+                }
+                dragging = false
+            }
+            MotionEvent.ACTION_CANCEL -> dragging = false
+        }
+        return true
+    }
+
+    private fun confirm(t: String, text: String, yes: String, action: () -> Unit) {
+        confirmTitle = t
+        confirmText = text
+        confirmYes = yes
+        confirmAction = action
+        showPanel(Panel.CONFIRM)
+    }
+
+    private fun drawConfirmPanel(canvas: Canvas) {
+        val cw = areaW * 0.84f
+        val ch = cw * 0.62f
+        val cx = areaLeft + areaW / 2f
+        val top = cardTop(ch)
+        val left = cx - cw / 2f
+        panelCard.set(left, top, left + cw, top + ch)
+        drawCard(canvas, left, top, left + cw, top + ch, cw * 0.07f)
+        drawTitle(canvas, confirmTitle, cx, top + ch * 0.22f, fitText(confirmTitle, cw * 0.86f, cw * 0.075f))
+        textPaint.color = Palette.textSoft
+        textPaint.textSize = fitText(confirmText, cw * 0.88f, cw * 0.042f)
+        canvas.drawText(confirmText, cx, top + ch * 0.42f, textPaint)
+        val bh = cw * 0.15f
+        val gap = cw * 0.04f
+        val half = (cw * 0.88f - gap) / 2f
+        val bl = cx - cw * 0.44f
+        val by = top + ch - cw * 0.07f - bh
+        pillButton(canvas, RectF().apply { set(bl, by, bl + half, by + bh) }, "Vazgeç", cw * 0.05f, false) {
+            sounds?.play(Sounds.Fx.TAP)
+            closePanel()
+        }
+        pillButton(canvas, RectF().apply { set(bl + half + gap, by, bl + half * 2 + gap, by + bh) }, confirmYes, cw * 0.05f, true) {
+            val a = confirmAction
+            closePanelForce()
+            a?.invoke()
+        }
+    }
+
+    private fun drawHomeIcon(canvas: Canvas, rect: RectF) {
+        val s = rect.width()
+        val cx = rect.centerX()
+        val cy = rect.centerY() + s * 0.02f
+        strokePaint.color = Palette.text
+        strokePaint.strokeWidth = s * 0.07f
+        path.reset()
+        path.moveTo(cx - s * 0.2f, cy - s * 0.02f)
+        path.lineTo(cx, cy - s * 0.2f)
+        path.lineTo(cx + s * 0.2f, cy - s * 0.02f)
+        canvas.drawPath(path, strokePaint)
+        path.reset()
+        path.moveTo(cx - s * 0.14f, cy - s * 0.06f)
+        path.lineTo(cx - s * 0.14f, cy + s * 0.18f)
+        path.lineTo(cx + s * 0.14f, cy + s * 0.18f)
+        path.lineTo(cx + s * 0.14f, cy - s * 0.06f)
+        canvas.drawPath(path, strokePaint)
+    }
+
+    private fun drawBackIcon(canvas: Canvas, rect: RectF) {
+        val s = rect.width()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        strokePaint.color = Palette.text
+        strokePaint.strokeWidth = s * 0.075f
+        canvas.drawLine(cx - s * 0.18f, cy, cx + s * 0.18f, cy, strokePaint)
+        path.reset()
+        path.moveTo(cx - s * 0.02f, cy - s * 0.16f)
+        path.lineTo(cx - s * 0.18f, cy)
+        path.lineTo(cx - s * 0.02f, cy + s * 0.16f)
+        canvas.drawPath(path, strokePaint)
+    }
+
+    private fun drawStatsIcon(canvas: Canvas, rect: RectF) {
+        val s = rect.width()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        paint.color = Palette.text
+        val bw = s * 0.1f
+        val base = cy + s * 0.18f
+        val hs = floatArrayOf(0.18f, 0.34f, 0.26f)
+        for (k in 0 until 3) {
+            val x = cx - s * 0.2f + k * (bw + s * 0.05f)
+            tmp.set(x, base - s * hs[k], x + bw, base)
+            canvas.drawRoundRect(tmp, bw * 0.3f, bw * 0.3f, paint)
+        }
     }
 
     // =====================================================================
