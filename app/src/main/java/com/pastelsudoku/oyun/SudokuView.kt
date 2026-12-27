@@ -1576,7 +1576,7 @@ class SudokuView(
         sounds?.play(Sounds.Fx.TAP)
         tick()
         screen = Screen.STATS
-        statsScroll = 0f
+        statsScroll = 0f; stopFling()
         panel = Panel.NONE
         panelT = 0f
         onBackStateChanged?.invoke(true)
@@ -1702,7 +1702,7 @@ class SudokuView(
             statsButtons.add(Btn(r) {
                 if (statsTab != idx) {
                     statsTab = idx
-                    statsScroll = 0f
+                    statsScroll = 0f; stopFling()
                     sounds?.play(Sounds.Fx.TAP)
                     invalidate()
                 }
@@ -1891,26 +1891,101 @@ class SudokuView(
         if (statsScroll > statsMaxScroll) statsScroll = statsMaxScroll
     }
 
+    // Kaydırma: parmağı takip eder, bırakınca hızına göre süzülerek yavaşlar
+    private val scrollTimes = LongArray(8)
+    private val scrollYs = FloatArray(8)
+    private var scrollSamples = 0
+    private var flingVelocity = 0f // piksel / saniye
+    private var flingLastNs = 0L
+    private var flingRunning = false
+
+    private fun addScrollSample(t: Long, y: Float) {
+        val i = scrollSamples % 8
+        scrollTimes[i] = t
+        scrollYs[i] = y
+        scrollSamples++
+    }
+
+    /** Son ~100 ms'deki parmak hızı (piksel/saniye, aşağı doğru pozitif) */
+    private fun fingerVelocity(): Float {
+        if (scrollSamples < 2) return 0f
+        val last = (scrollSamples - 1) % 8
+        val tEnd = scrollTimes[last]
+        var first = last
+        val n = min(scrollSamples, 8)
+        for (k in 1 until n) {
+            val i = (last - k + 8) % 8
+            if (tEnd - scrollTimes[i] > 100) break
+            first = i
+        }
+        val dt = (tEnd - scrollTimes[first]).toFloat()
+        if (first == last || dt <= 0f) return 0f
+        return (scrollYs[last] - scrollYs[first]) / dt * 1000f
+    }
+
+    private val flingStep = object : Runnable {
+        override fun run() {
+            if (!flingRunning || screen != Screen.STATS) { flingRunning = false; return }
+            val now = System.nanoTime()
+            val dt = ((now - flingLastNs) / 1_000_000_000.0).toFloat().coerceIn(0f, 0.05f)
+            flingLastNs = now
+            statsScroll -= flingVelocity * dt
+            // sürtünme: saniyede yaklaşık %95 hız kaybı, yumuşak duruş
+            flingVelocity *= Math.pow(0.05, dt.toDouble()).toFloat()
+            if (statsScroll <= 0f || statsScroll >= statsMaxScroll) {
+                statsScroll = statsScroll.coerceIn(0f, statsMaxScroll)
+                flingVelocity = 0f
+            }
+            invalidate()
+            if (abs(flingVelocity) > areaW * 0.05f) postOnAnimation(this) else flingRunning = false
+        }
+    }
+
+    private fun stopFling() { flingRunning = false; flingVelocity = 0f }
+
     private fun statsTouch(event: MotionEvent): Boolean {
         val x = event.x
         val y = event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                val wasFlinging = flingRunning && abs(flingVelocity) > areaW * 0.3f
+                stopFling()
                 touchStartX = x
                 touchStartY = y
                 scrollStart = statsScroll
-                dragging = false
+                // süzülürken dokunmak sadece durdurur, düğmeye basılmış sayılmaz
+                dragging = wasFlinging && y >= statsContentTop
+                scrollSamples = 0
+                addScrollSample(event.eventTime, y)
             }
             MotionEvent.ACTION_MOVE -> {
-                val dy = y - touchStartY
-                if (!dragging && abs(dy) > areaW * 0.02f) dragging = true
-                if (dragging && y > statsContentTop - areaH * 0.2f) {
-                    statsScroll = (scrollStart - dy).coerceIn(0f, statsMaxScroll)
-                    invalidate()
+                addScrollSample(event.eventTime, y)
+                val slop = areaW * 0.015f
+                if (!dragging && touchStartY >= statsContentTop && abs(y - touchStartY) > slop) {
+                    dragging = true
+                    // eşik aşılınca sıçramasın: kayma eşik noktasından başlar
+                    touchStartY += if (y > touchStartY) slop else -slop
+                    scrollStart = statsScroll
+                }
+                if (dragging) {
+                    val ns = (scrollStart - (y - touchStartY)).coerceIn(0f, statsMaxScroll)
+                    if (ns != statsScroll) { statsScroll = ns; invalidate() }
                 }
             }
             MotionEvent.ACTION_UP -> {
-                if (!dragging) {
+                if (dragging) {
+                    statsScroll = (scrollStart - (y - touchStartY)).coerceIn(0f, statsMaxScroll)
+                    invalidate()
+                    addScrollSample(event.eventTime, y)
+                    val v = fingerVelocity()
+                    val maxV = areaH * 8f
+                    if (abs(v) > areaW * 0.4f) {
+                        flingVelocity = v.coerceIn(-maxV, maxV)
+                        flingLastNs = System.nanoTime()
+                        flingRunning = true
+                        postOnAnimation(flingStep)
+                    }
+                } else {
                     if (hits(left1, x, y)) { performClick(); goMenu(); return true }
                     for (b in statsButtons.reversed()) {
                         val inContent = b.rect.top >= statsContentTop - 1f || y < statsContentTop
